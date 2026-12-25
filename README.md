@@ -1,155 +1,85 @@
 # Google Maps LLM Integration
 
-A complete solution for integrating Google Maps with local LLMs through Open WebUI. Search for places, get directions, and view locations - all through natural language conversations with your AI assistant.
+A FastAPI backend and two Open WebUI tools that let a local LLM search for places and get directions through Google Maps. The model calls a tool, the tool calls the backend, and the backend calls Google Maps and returns a Markdown summary with links.
 
-## Features
-
-- **Place Search**: Find restaurants, attractions, shops, and more using natural language
-- **Directions**: Get turn-by-turn directions with multiple travel modes
-- **Google Maps Links**: Direct links to view locations and directions on Google Maps
-- **Rate Limiting**: Built-in protection against API abuse
-- **LLM-Optimized Responses**: Responses formatted for clear, readable AI outputs
-
-## Architecture
+## How it works
 
 ```
-┌─────────────────┐     ┌─────────────────┐     ┌─────────────────┐
-│    Open WebUI   │────▶│  FastAPI Backend │────▶│  Google Maps API │
-│   + Ollama LLM  │◀────│  (Rate Limited)  │◀────│                  │
-└─────────────────┘     └─────────────────┘     └─────────────────┘
+Open WebUI + Ollama  ->  FastAPI backend  ->  Google Maps API
 ```
 
-1. User asks a location-related question in Open WebUI
-2. Ollama LLM detects the intent and calls the appropriate tool
-3. Tool makes a request to the FastAPI backend
-4. Backend securely calls Google Maps API
-5. Formatted response returned to user with clickable links
+1. The user asks a location question in Open WebUI.
+2. The model picks a function from one of the tools in `openwebui_tools/`.
+3. The tool sends an HTTP request to the backend.
+4. The backend calls Google Maps and returns structured JSON plus an `llm_summary` field.
+5. The tool passes `llm_summary` to the model. `get_distance` is the exception: it builds a short answer from the first route.
 
-## Quick Start
+Design notes:
 
-### Prerequisites
+- The API key is read only by the backend. The Open WebUI tools know just the backend URL.
+- Summaries are kept short for the model: the first 5 places, or the first 10 steps of a route plus up to 2 alternatives. The JSON response keeps all returned places, routes, and first-leg steps.
+- HTML tags are stripped from Google's step instructions.
+- When Google returns an error or no route, the backend responds with HTTP 200, `success: false`, and a message the model can relay. Requests that fail schema validation return 422. Malformed coordinates do not: nearby search returns `success: false`, and text search ignores the location.
+- Responses carry an `X-Request-ID` header that matches the request's log lines, except for unhandled 500 errors.
 
-- Python 3.11+
-- [Ollama](https://ollama.ai) installed
-- Google Cloud account with Maps API enabled
+## Setup
 
-### 1. Clone and Setup
+You need Python 3, a Google Cloud project, and Open WebUI (0.4.0 or later) with an [Ollama](https://ollama.ai) model that supports function calling.
+
+### Backend
 
 ```bash
 git clone https://github.com/fadhlillah2/google-maps-llm-integration.git
 cd google-maps-llm-integration
 
-# Create virtual environment
 python -m venv venv
-source venv/bin/activate  # Linux/Mac
-# or
-.\venv\Scripts\activate   # Windows
-
-# Install dependencies
+source venv/bin/activate  # Windows: .\venv\Scripts\activate
 pip install -r requirements.txt
-```
 
-### 2. Configure Google Maps API
-
-1. Go to [Google Cloud Console](https://console.cloud.google.com/)
-2. Create a new project or select existing
-3. Enable these APIs:
-   - Places API
-   - Directions API
-   - Geocoding API
-4. Create an API key:
-   - Go to **Credentials** > **Create Credentials** > **API Key**
-5. **Secure your API key**:
-   - Click on the API key to edit
-   - Under "API restrictions", select "Restrict key"
-   - Select only the APIs you enabled above
-   - Under "Application restrictions", add IP restrictions for production
-
-### 3. Configure Environment
-
-```bash
 cp .env.example .env
 ```
 
-Edit `.env` and add your Google Maps API key:
+In [Google Cloud Console](https://console.cloud.google.com/), enable the Places API and the Directions API and create an API key. Restrict the key to those two APIs, and add an IP restriction if you deploy the backend. Then set it in `.env`:
 
 ```env
 GOOGLE_MAPS_API_KEY=your_api_key_here
 ```
 
-### 4. Start the Backend
+Start the server from the repository root:
 
 ```bash
 uvicorn backend.main:app --reload --port 8000
 ```
 
-The API will be available at:
-- API: http://localhost:8000
-- Docs: http://localhost:8000/docs
-- Health: http://localhost:8000/health
+Interactive API docs are at http://localhost:8000/docs.
 
-### 5. Setup Ollama
+### Open WebUI tools
 
-```bash
-# Install Ollama (if not already installed)
-# See: https://ollama.ai
+1. In Open WebUI (http://localhost:8080 by default), go to Workspace > Tools.
+2. Create a new tool and paste the contents of `openwebui_tools/google_maps_places.py`.
+3. Set the `BACKEND_URL` valve if the backend is not at `http://localhost:8000`.
+4. Repeat for `openwebui_tools/google_maps_directions.py`.
+5. Enable both tools for your model in Workspace > Models.
 
-# Pull a model
-ollama pull llama3.2
+The functions in each tool are listed in [openwebui_tools/README.md](openwebui_tools/README.md).
 
-# Verify it's running
-ollama list
-```
+Example prompts:
 
-### 6. Setup Open WebUI
+- "Find Italian restaurants near Times Square"
+- "Give me walking directions from Grand Central to Times Square"
+- "What's the distance from LAX to Santa Monica?"
 
-```bash
-# Install Open WebUI
-pip install open-webui
-
-# Start Open WebUI
-open-webui serve
-```
-
-Access Open WebUI at http://localhost:8080
-
-### 7. Install Custom Tools
-
-1. Open http://localhost:8080
-2. Go to **Workspace** > **Tools**
-3. Click **+** to create new tool
-4. Copy contents of `openwebui_tools/google_maps_places.py` and paste
-5. Configure the `BACKEND_URL` valve to `http://localhost:8000`
-6. Save and repeat for `google_maps_directions.py`
-7. Enable tools for your model in **Workspace** > **Models**
-
-## Usage Examples
-
-Once configured, try these prompts:
-
-```
-"Find Italian restaurants near Times Square"
-
-"What are the best coffee shops in Seattle?"
-
-"How do I get from Central Park to the Empire State Building?"
-
-"Give me walking directions from Grand Central to Times Square"
-
-"What's the distance from LAX to Santa Monica?"
-```
-
-## API Endpoints
+## API
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/health` | GET | Health check |
-| `/api/v1/places/search` | POST | Search for places |
-| `/api/v1/places/nearby` | POST | Find nearby places |
+| `/api/v1/places/search` | POST | Search places by text |
+| `/api/v1/places/nearby` | POST | Find places around a `lat,lng` point |
 | `/api/v1/places/{place_id}` | GET | Get place details |
-| `/api/v1/directions` | POST | Get directions |
-
-### Example Request
+| `/api/v1/directions` | POST | Get driving, walking, bicycling, or transit directions |
+| `/health` | GET | Service status and version |
+| `/ready` | GET | Check that an API key is configured |
+| `/ping` | GET | Liveness check |
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/places/search \
@@ -157,100 +87,41 @@ curl -X POST http://localhost:8000/api/v1/places/search \
   -d '{"query": "pizza near Times Square"}'
 ```
 
-## Project Structure
-
-```
-google-maps-llm-integration/
-├── backend/
-│   ├── main.py              # FastAPI application
-│   ├── config.py            # Configuration management
-│   ├── models/              # Pydantic models
-│   ├── routes/              # API endpoints
-│   ├── services/            # Business logic
-│   ├── middleware/          # Rate limiting, logging
-│   └── tests/               # Test suite
-├── openwebui_tools/
-│   ├── google_maps_places.py      # Places search tool
-│   ├── google_maps_directions.py  # Directions tool
-│   └── README.md                  # Tool installation guide
-├── .env.example
-├── requirements.txt
-└── README.md
-```
-
-## Security Best Practices
-
-This project follows Google Maps API security best practices:
-
-1. **API Key Protection**
-   - Key stored in `.env` file (never committed)
-   - Key only used on backend (never exposed to frontend)
-
-2. **API Restrictions**
-   - Enable only required APIs
-   - Add IP restrictions in production
-   - Use separate keys for different environments
-
-3. **Rate Limiting**
-   - Default: 30 requests/minute per user
-   - Configurable via environment variables
-   - Prevents abuse and unexpected charges
-
-4. **Billing Alerts**
-   - Set up budget alerts in Google Cloud Console
-   - Configure thresholds at 50%, 75%, 100%
-
 ## Configuration
+
+Settings come from environment variables or `.env`.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `GOOGLE_MAPS_API_KEY` | (required) | Your Google Maps API key |
-| `RATE_LIMIT_PER_MINUTE` | 30 | Max requests per minute |
-| `ALLOWED_ORIGINS` | localhost | CORS allowed origins |
+| `GOOGLE_MAPS_API_KEY` | (required) | Google Maps API key |
+| `ALLOWED_ORIGINS` | `http://localhost:3000,http://localhost:8080` | Comma-separated CORS origins |
+| `RATE_LIMIT_PER_MINUTE` | 30 | Default request limit; its effect depends on the FastAPI version (see Known limitations) |
+| `HOST` | `0.0.0.0` | Server host |
 | `PORT` | 8000 | Server port |
-| `DEBUG` | false | Enable debug mode |
+| `DEBUG` | false | Enable auto-reload |
+| `LOG_LEVEL` | INFO | Uvicorn log level |
 
-## Running Tests
+`HOST`, `PORT`, `DEBUG`, and `LOG_LEVEL` take effect when the server is started with `python -m backend.main`. With the `uvicorn` command above, use its own flags.
+
+## Tests
 
 ```bash
-# Run all tests
 pytest
-
-# Run with coverage
-pytest --cov=backend
-
-# Run specific test file
-pytest backend/tests/test_places.py -v
 ```
 
-## Troubleshooting
+The tests replace the Google Maps client with a mock, so they need no API key or network access.
 
-### "Cannot connect to backend"
-- Ensure FastAPI is running on port 8000
-- Check firewall settings
-- Verify `BACKEND_URL` in tool configuration
+## Known limitations
 
-### "API key invalid"
-- Verify key in `.env` file
-- Check that required APIs are enabled in Google Cloud
-- Ensure no extra whitespace in the key
-
-### "Rate limit exceeded"
-- Wait 1 minute before retrying
-- Increase `RATE_LIMIT_PER_MINUTE` if needed
-
-### "No results found"
-- Try a more specific query
-- Include location context (e.g., "near New York")
-- Check backend logs for API errors
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Run tests: `pytest`
-5. Submit a pull request
+- The places and directions routes have a fixed limit of 30 requests per minute, set in `backend/routes/`. It is counted per client IP and URL path, so each endpoint, and each place ID, has its own count. All users of one Open WebUI server share these counts.
+- `RATE_LIMIT_PER_MINUTE` cannot raise that limit. It sets a separate default limiter that covered the API and health routes when tested with FastAPI 0.115.0, but not with 0.168.5, because the middleware no longer finds routes added through `include_router`.
+- `RATE_LIMIT_PER_HOUR` is defined in the settings but not enforced.
+- The backend has no authentication, so keep it on a trusted network.
+- Nearby search accepts coordinates only. No endpoint converts an address to coordinates.
+- The `embed_url` values contain the placeholder `API_KEY`, which must be replaced before use.
+- `/ready` checks only that the key is set, not that Google accepts it. A malformed key, such as the placeholder in `.env.example`, makes the places and directions endpoints return 500.
+- Directions with `waypoints` return only the first leg of the route, so the distance, duration, and steps stop at the first waypoint.
+- The per-user settings `max_results`, `show_detailed_results`, and `show_alternative_routes` appear in Open WebUI but are not used by the tools.
 
 ## License
 
